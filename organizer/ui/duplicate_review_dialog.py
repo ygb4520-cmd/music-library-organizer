@@ -98,8 +98,8 @@ class DuplicateReviewDialog(QDialog):
         summary = QLabel(
             f"<b>{len(ordered_groups)}</b> duplicate group(s) found "
             f"(<b>{len(duplicate_items)}</b> file(s) total). These are unchecked in the "
-            "move list below. Tick the copies you want to delete from disk, then press "
-            "'Delete Checked Files'. Nothing is deleted until you confirm."
+            "move list below. Tick copies (or a group's heading for all of them), then press 'Delete Checked Files' to "
+            "remove them from disk, or 'Not a Duplicate' if they are different songs. Nothing is deleted until you confirm."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -123,6 +123,9 @@ class DuplicateReviewDialog(QDialog):
                 [f"{_describe(group_items[0])}  ({len(group_items)} copies)", "", method_label, ""]
             )
             group_node.setFirstColumnSpanned(False)
+            # The heading has its own checkbox: ticking it ticks every copy in the group.
+            group_node.setFlags(group_node.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
+            group_node.setCheckState(0, Qt.Unchecked)
             for item in group_items:
                 child = QTreeWidgetItem(
                     group_node,
@@ -154,8 +157,8 @@ class DuplicateReviewDialog(QDialog):
         stop_btn.clicked.connect(self._player.stop)
         not_dup_btn = QPushButton("Not a Duplicate")
         not_dup_btn.setToolTip(
-            "Select a group (or Ctrl-click two or more copies in a group) and tell the app "
-            "they are different songs. It will remember and stop flagging them."
+            "Tick (or highlight) copies, or whole group headings in as many groups as you like, to tell the app "
+            "they are different songs. It will remember and stop flagging them. Nothing is deleted."
         )
         not_dup_btn.clicked.connect(self._mark_not_duplicate)
         auto_btn = QPushButton("Auto-Check Extras (keep best quality)")
@@ -208,26 +211,34 @@ class DuplicateReviewDialog(QDialog):
         QMessageBox.information(self, "Select a File", "Select one of the copies (not the group heading) to play.")
 
     def _mark_not_duplicate(self) -> None:
-        selected = self._tree.selectedItems()
-        children = [n for n in selected if id(n) in self._item_for_node]
-        group_nodes = [n for n in selected if id(n) not in self._item_for_node]
-        paths = []
-        if len(children) >= 2:
-            paths = [self._item_for_node[id(n)].source_path for n in children]
-        else:
-            node = group_nodes[0] if group_nodes else (children[0].parent() if children else None)
-            if node is not None:
-                paths = [
-                    self._item_for_node[id(node.child(i))].source_path
-                    for i in range(node.childCount())
-                    if id(node.child(i)) in self._item_for_node
-                ]
-        if len(paths) < 2:
+        # Use both the ticked boxes and the highlighted rows. (Ticking a box does not highlight its row, so looking only at
+        # highlighted rows made this button ignore what had just been ticked.)
+        chosen = {id(n) for n in self._checked_nodes()}
+        for node in self._tree.selectedItems():
+            if id(node) in self._item_for_node:
+                chosen.add(id(node))
+            else:  # a group heading: all of its copies
+                chosen.update(id(node.child(i)) for i in range(node.childCount()))
+        to_mark = []
+        for g in range(self._tree.topLevelItemCount()):
+            group = self._tree.topLevelItem(g)
+            kids = [group.child(i) for i in range(group.childCount()) if id(group.child(i)) in self._item_for_node]
+            picked = [k for k in kids if id(k) in chosen]
+            if len(picked) >= 2:
+                to_mark.append([self._item_for_node[id(k)].source_path for k in picked])
+            elif picked:  # one copy picked: it is a different song from each of the others in its group
+                mine = self._item_for_node[id(picked[0])].source_path
+                to_mark.extend([mine, self._item_for_node[id(k)].source_path] for k in kids if k is not picked[0])
+        to_mark = [paths for paths in to_mark if len(paths) >= 2]
+        if not to_mark:
             QMessageBox.information(
-                self, "Select Copies", "Select a group, or two or more copies in a group, to mark as different songs."
+                self, "Select Copies",
+                "Tick (or highlight) the copies that are really different songs, or a whole group's heading, then press "
+                "'Not a Duplicate'."
             )
             return
-        settings.add_not_duplicate_pairs(paths)
+        for paths in to_mark:  # one group at a time: never links songs from different groups
+            settings.add_not_duplicate_pairs(paths)
         self.marked_not_duplicate = True
         self._player.stop()
         self.accept()  # caller recomputes groups and reopens this review

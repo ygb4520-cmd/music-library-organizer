@@ -51,13 +51,15 @@ tag_writer.write_tags = lambda path, artist, title, album: written.append((Path(
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
 dlg.accept = lambda: None
-dlg._write_selected()
+def write_and_wait(d):                       # tags are written on a background thread: wait for it to finish
+    d._write_selected(); d._write_worker.wait(10000); app.processEvents()
+write_and_wait(dlg)
 check("after re-sorting, tags go to the right files", sorted(written) == [("file_2.mp3", "Adele", "Hello"), ("file_5.mp3", "Muse", "Uprising")], str(written))
 
 # editing a cell then writing uses the edited text for that row
 dlg2 = make(); t2 = dlg2.table
 for r in range(8): t2.item(r, mpd.COL_INCLUDE).setCheckState(Qt.Unchecked)
 t2.item(0, mpd.COL_INCLUDE).setCheckState(Qt.Checked); t2.item(0, mpd.COL_TITLE).setText("Edited Title")
-written.clear(); dlg2.accept = lambda: None; dlg2._write_selected()
+written.clear(); dlg2.accept = lambda: None; write_and_wait(dlg2)
 check("an edited title is what gets written", len(written) == 1 and written[0][2] == "Edited Title", str(written))
 print("\n" + ("all passed" if not fails else f"{fails} failed")); sys.exit(1 if fails else 0)
