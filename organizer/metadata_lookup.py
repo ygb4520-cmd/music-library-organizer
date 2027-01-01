@@ -63,6 +63,7 @@ class MatchCandidate:
     title: str
     album: Optional[str]
     source: str = "filename"  # "filename" or "fingerprint" -- shown in the preview UI
+    recording_id: Optional[str] = None  # AcoustID/MusicBrainz recording ID (fingerprint matches only)
 
     @property
     def is_confident(self) -> bool:
@@ -355,7 +356,7 @@ def fingerprint_lookup(path: Path, api_key: str, timeout: float = 30.0, limit: i
     candidates: list[MatchCandidate] = []
     seen = set()
     # parse_lookup_result already sorts by score descending.
-    for score, _recording_id, title, artist in results:
+    for score, recording_id, title, artist in results:
         if not title or not artist:
             continue
         key = (artist.lower(), title.lower())
@@ -369,6 +370,7 @@ def fingerprint_lookup(path: Path, api_key: str, timeout: float = 30.0, limit: i
                 title=title,
                 album=None,  # AcoustID's basic recording lookup doesn't include release/album info
                 source="fingerprint",
+                recording_id=recording_id or None,
             )
         )
         if len(candidates) >= limit:

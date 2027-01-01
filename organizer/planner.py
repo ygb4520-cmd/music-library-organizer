@@ -200,8 +200,8 @@ def _group_by_fingerprint(
 ) -> int:
     """Highest-priority duplicate tier: identifies each track's actual audio
     content via the existing AcoustID/chromaprint integration (same
-    fingerprint_match() the opt-in metadata-lookup feature uses) and groups
-    tracks that resolve to the same recording -- catches duplicates filename
+    fingerprint_lookup() the opt-in metadata-lookup feature uses) and groups
+    tracks that resolve to the same AcoustID recording ID -- catches duplicates filename
     and tag matching miss (re-encoded copies, differently-tagged rips of the
     same song, etc). Opt-in and best-effort: silently skipped whenever no
     AcoustID API key is configured or the bundled fpcalc binary isn't
@@ -227,12 +227,14 @@ def _group_by_fingerprint(
         else:
             if on_progress is not None:
                 on_progress(done, total)
-            match = metadata_lookup.fingerprint_match(item.track.path, api_key)
-            key = (
-                _normalize_key(f"{match.artist}|{match.title}")
-                if match is not None and match.is_confident
-                else None
-            )
+            lookup = metadata_lookup.fingerprint_lookup(item.track.path, api_key, limit=1)
+            if lookup.status not in (metadata_lookup.LookupStatus.OK, metadata_lookup.LookupStatus.NO_MATCH):
+                # Network error, rate limit, unreadable audio, etc.: says nothing about the song, so don't
+                # cache it (it gets retried next time) and don't group it.
+                continue
+            match = lookup.candidates[0] if lookup.candidates else None
+            # Group by the AcoustID recording ID: the identity of the recording itself, not its tag text.
+            key = match.recording_id if match is not None and match.is_confident and match.recording_id else None
             if fp_cache is not None and cache_key is not None:
                 fp_cache[cache_key] = key
         if key is None:

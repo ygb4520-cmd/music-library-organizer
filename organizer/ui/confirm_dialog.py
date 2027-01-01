@@ -22,7 +22,8 @@ def confirm_move(parent, count: int, destination_root: Path, in_place: bool) -> 
     box.setText(f"This will move {count} file(s) {location_note}.")
     box.setInformativeText(
         "Files are MOVED, not copied — this changes your existing library layout in place. "
-        "Tags are never modified. This cannot be automatically undone.\n\n"
+        "Tags are never modified by a move. You can reverse this move afterwards with "
+        "Tools > Undo Last Move. Note that tag writes cannot be undone.\n\n"
         "Continue?"
     )
     yes_btn = box.addButton("Yes, Move Files", QMessageBox.AcceptRole)

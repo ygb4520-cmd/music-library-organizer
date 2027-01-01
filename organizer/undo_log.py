@@ -6,6 +6,10 @@ folder. `undo_last_run()` reverses the most recent log, in reverse order, and
 never overwrites anything: a file that is no longer at its destination, or
 whose original location is occupied, is skipped and reported.
 
+Every move is appended to a journal file (one JSON line, fsynced) as soon as
+it happens, so a crash mid-run loses nothing; finish() writes the complete log
+and removes the journal.
+
 Out of scope: undoing tag writes.
 """
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import List, Optional
 
 LOG_VERSION = 1
 UNDONE_SUFFIX = ".undone"
-FLUSH_EVERY = 20  # moves between log writes while a run is in progress
+MOVES_SUFFIX = ".moves"  # append-only journal next to a run log while the run is in progress
 
 
 def get_undo_dir() -> Path:
@@ -70,24 +74,26 @@ class UndoLog:
             "removed_dirs": [],
             "completed": False,
         }
-        self._unflushed = 0
+        self.journal_path = self.path.with_name(self.path.stem + MOVES_SUFFIX)
         self.error: Optional[str] = None
         self._flush()
 
     def _flush(self) -> None:
         try:
             _atomic_write_json(self.path, self.data)
-            self._unflushed = 0
         except Exception as exc:
             self.error = str(exc)
 
     def record_move(self, source: Path, destination: Path) -> None:
-        self.data["moves"].append(
-            {"source": str(source), "destination": str(destination), "timestamp": _now()}
-        )
-        self._unflushed += 1
-        if self._unflushed >= FLUSH_EVERY:
-            self._flush()
+        move = {"source": str(source), "destination": str(destination), "timestamp": _now()}
+        self.data["moves"].append(move)
+        try:  # durable before the next file is touched
+            with open(self.journal_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(move, ensure_ascii=False) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception as exc:
+            self.error = str(exc)
 
     def finish(self, removed_dirs: List[Path]) -> None:
         self.data["removed_dirs"] = [str(p) for p in removed_dirs]
@@ -95,10 +101,19 @@ class UndoLog:
         if not self.data["moves"] and not self.data["removed_dirs"]:
             try:  # nothing happened; don't leave an empty log to "undo"
                 self.path.unlink()
+                self._drop_journal()
                 return
             except OSError:
                 pass
         self._flush()
+        if self.error is None:  # the complete log is safely on disk; the journal is no longer needed
+            self._drop_journal()
+
+    def _drop_journal(self) -> None:
+        try:
+            self.journal_path.unlink()
+        except OSError:
+            pass
 
 
 class UndoResult:
@@ -124,6 +139,17 @@ def load_log(path: Path) -> dict:
         data = json.load(f)
     if not isinstance(data, dict) or not isinstance(data.get("moves"), list):
         raise ValueError("Unrecognized undo log format.")
+    journal = path.with_name(path.stem + MOVES_SUFFIX)
+    if not data.get("completed") and journal.exists():
+        # The run never finished (crash): the journal holds every move it made.
+        moves = []
+        with open(journal, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    moves.append(json.loads(line))
+                except ValueError:
+                    break  # torn last line from a crash; everything before it is intact
+        data["moves"] = moves
     return data
 
 
@@ -164,6 +190,10 @@ def undo_last_run(undo_dir: Optional[Path] = None) -> UndoResult:
         except Exception as exc:
             result.skipped.append((str(dest), f"error: {exc}"))
 
+    try:
+        path.with_name(path.stem + MOVES_SUFFIX).unlink()
+    except OSError:
+        pass
     # Mark the log as used so the next undo targets the run before it.
     try:
         os.replace(path, path.with_name(path.stem + UNDONE_SUFFIX + ".json.bak"))
